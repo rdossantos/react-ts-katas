@@ -1,0 +1,69 @@
+name: Check drill
+
+on:
+  pull_request:
+    paths:
+      - 'phase-1/**'
+      - 'phase-2/**'
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Find changed drill directories
+        id: drills
+        run: |
+          set -euo pipefail
+          dirs=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --paginate --jq '.[].filename' \
+            | sed -nE 's#^(phase-[12]/[^/]+)/.*#\1#p' | sort -u)
+          echo "Changed drill directories:"
+          echo "${dirs:-<none>}"
+          {
+            echo "dirs<<EOF"
+            echo "$dirs"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Typecheck and build each changed drill
+        env:
+          DIRS: ${{ steps.drills.outputs.dirs }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DIRS//[[:space:]]/}" ]; then
+            echo "No drill directories changed; nothing to check."
+            exit 0
+          fi
+          status=0
+          while IFS= read -r drill; do
+            [ -z "$drill" ] && continue
+            if [ ! -f "$drill/package.json" ]; then
+              echo "::notice::$drill has no package.json (removed or not a drill); skipping."
+              continue
+            fi
+            echo "::group::Checking $drill"
+            (
+              cd "$drill"
+              npm install --no-audit --no-fund
+              npx tsc --noEmit
+              npm run build
+              if node -e "const s=(require('./package.json').scripts)||{}; process.exit(s.test ? 0 : 1)"; then
+                npm test -- --run
+              else
+                echo "No test script; skipping tests."
+              fi
+            ) || status=1
+            echo "::endgroup::"
+          done <<< "$DIRS"
+          exit "$status"

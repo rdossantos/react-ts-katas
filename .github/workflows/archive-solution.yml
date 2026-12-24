@@ -1,0 +1,104 @@
+name: Archive solution
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: archive-solution
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    if: github.event.pull_request.merged == true && !contains(github.event.pull_request.labels.*.name, 'starter')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR_NUM: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Archive solutions and restore starters
+        run: |
+          set -euo pipefail
+
+          dirs=$(gh api "repos/${{ github.repository }}/pulls/${PR_NUM}/files" --paginate --jq '.[].filename' \
+            | sed -nE 's#^(phase-[12]/[^/]+)/.*#\1#p' | sort -u)
+          if [ -z "${dirs//[[:space:]]/}" ]; then
+            echo "PR #${PR_NUM} changed no drill directories; nothing to archive."
+            exit 0
+          fi
+
+          MERGE_SHA="${{ github.event.pull_request.merge_commit_sha }}"
+          COMMITS="${{ github.event.pull_request.commits }}"
+          PARENTS=$(git show --no-patch --format=%P "$MERGE_SHA")
+          if [ "$(echo "$PARENTS" | wc -w)" -ge 2 ]; then
+            # Merge commit: first parent is main before the merge.
+            PRE_MERGE_SHA=$(echo "$PARENTS" | awk '{print $1}')
+          elif [ "$COMMITS" -eq 1 ]; then
+            # Squash or single-commit rebase: one commit landed.
+            PRE_MERGE_SHA="${MERGE_SHA}^1"
+          else
+            # Several PR commits: a squash lands 1 commit, a rebase lands COMMITS commits.
+            # Default to squash; switch to rebase only if COMMITS commits landed and their
+            # patches match the PR's commit patches.
+            PRE_MERGE_SHA="${MERGE_SHA}^1"
+            if CAND=$(git rev-parse -q --verify "${MERGE_SHA}~${COMMITS}" 2>/dev/null); then
+              git fetch --no-tags origin "+refs/pull/${PR_NUM}/head:refs/remotes/origin/pr-${PR_NUM}" || true
+              landed=$(git rev-list --reverse "${CAND}..${MERGE_SHA}" | while read -r c; do git show "$c" | git patch-id --stable | awk '{print $1}'; done | sort)
+              prp=$(gh api "repos/${{ github.repository }}/pulls/${PR_NUM}/commits" --paginate --jq '.[].sha' \
+                | while read -r c; do git show "$c" 2>/dev/null | git patch-id --stable | awk '{print $1}'; done | sort)
+              n=$(git rev-list --count "${CAND}..${MERGE_SHA}")
+              if [ "$n" -eq "$COMMITS" ] && [ -n "$prp" ] && [ "$landed" = "$prp" ]; then
+                PRE_MERGE_SHA="$CAND"
+              fi
+            fi
+          fi
+          PRE_MERGE_SHA=$(git rev-parse "$PRE_MERGE_SHA")
+          echo "Merge commit: $MERGE_SHA; pre-merge main: $PRE_MERGE_SHA"
+
+          DATE=$(date -u +%Y-%m-%d)
+
+          while IFS= read -r drill; do
+            [ -z "$drill" ] && continue
+            if ! git cat-file -e "${PRE_MERGE_SHA}:${drill}/package.json" 2>/dev/null; then
+              echo "$drill did not exist before this PR (new starter drill); leaving it as is."
+              continue
+            fi
+            if [ ! -d "$drill" ]; then
+              echo "$drill no longer exists on main; skipping."
+              continue
+            fi
+
+            dest="solutions/${drill}/${DATE}-pr-${PR_NUM}"
+            n=2
+            while [ -e "$dest" ]; do
+              dest="solutions/${drill}/${DATE}-pr-${PR_NUM}-${n}"
+              n=$((n + 1))
+            done
+            mkdir -p "$dest"
+            tar -C "$drill" --exclude=./node_modules --exclude=./dist -cf - . | tar -C "$dest" -xf -
+            echo "Archived $drill -> $dest"
+
+            rm -rf "$drill"
+            git checkout "$PRE_MERGE_SHA" -- "$drill"
+            echo "Restored $drill to $PRE_MERGE_SHA"
+          done <<< "$dirs"
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(solutions): archive PR #${PR_NUM} and restore starter [skip ci]"
+          git push origin HEAD:main
