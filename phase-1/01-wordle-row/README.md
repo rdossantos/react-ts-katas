@@ -1,6 +1,14 @@
 # Phase 1 · Drill 1 — Wordle Row
 
-**[▶ Open in StackBlitz](https://stackblitz.com/github/rdossantos/react-ts-katas/tree/main/phase-1/01-wordle-row?file=src%2FApp.tsx)**
+**[▶ Open in pr.new](https://pr.new/rdossantos/react-ts-katas)** · [Quick preview in StackBlitz](https://stackblitz.com/github/rdossantos/react-ts-katas/tree/main/phase-1/01-wordle-row?file=src%2FApp.tsx)
+
+Open `src/App.tsx`, then start the dev server in the bottom terminal:
+
+```bash
+cd phase-1/01-wordle-row && npm install && npm run dev
+```
+
+When you're done, submit from the browser: create a branch, **Commit & Push**, then **Open New PR** (see [Coding & Submitting with pr.new](../../README.md#coding--submitting-with-prnew)).
 
 Rebuild `useState`, controlled inputs, event handlers, mapping a string to elements, and Flexbox from a blank editor. `src/App.tsx` starts as an empty skeleton — you write the rest.
 
